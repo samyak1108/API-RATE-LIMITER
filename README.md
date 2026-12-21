@@ -28,6 +28,7 @@ No Docker? Delete the REDIS_URL line from `.env` to use memory.
 - Build command: `pip install -r requirements.txt`
 - Start command: `uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips='*'`
 - Environment variables: `API_KEYS` (long random keys) and `REDIS_URL` (from your hosted Redis)
+- Live Link - https://api-rate-limiter-b6r6.onrender.com
 
 ## Limitations
 - A client can fake its IP address with the start command above
