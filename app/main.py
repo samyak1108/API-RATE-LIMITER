@@ -1,17 +1,21 @@
 """The web app: checks the limit before every request."""
+import logging
 import math
+from pathlib import Path
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from redis.exceptions import RedisError
 
 from app import config, limiter
 
 app = FastAPI()
+log = logging.getLogger("uvicorn.error")
 
 
 @app.middleware("http")
 async def rate_limit(request: Request, call_next):
-    if request.url.path == "/health":
+    if request.url.path in ("/", "/health", "/demo"):
         return await call_next(request)
 
     # 1. Who is calling?
@@ -24,7 +28,11 @@ async def rate_limit(request: Request, call_next):
     capacity, rate = config.PLANS[plan]
 
     # 2. Do they have a token left?
-    allowed, tokens = await limiter.take_token(key, capacity, rate)
+    try:
+        allowed, tokens = await limiter.take_token(key, capacity, rate)
+    except RedisError:
+        log.exception("Redis unavailable, allowing request")
+        return await call_next(request)
 
     headers = {"X-RateLimit-Limit": str(capacity),
                "X-RateLimit-Remaining": str(int(tokens))}
@@ -39,11 +47,17 @@ async def rate_limit(request: Request, call_next):
     return response
 
 
-@app.get("/")
-def home():
+@app.get("/api/request")
+def request_allowed():
     return {"message": "Request allowed"}
 
 
 @app.get("/health")
 def health():
     return {"status": "ok"}
+
+
+@app.get("/")
+@app.get("/demo")
+def demo():
+    return FileResponse(Path(__file__).parent / "demo.html")
