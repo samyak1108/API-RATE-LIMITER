@@ -1,5 +1,5 @@
 from fastapi.testclient import TestClient
-from redis.exceptions import RedisError
+from redis.exceptions import ConnectionError as RedisConnectionError
 
 from app import config, limiter
 from app.main import app
@@ -10,6 +10,8 @@ client = TestClient(app)
 def setup_function():
     limiter.db = None
     limiter.buckets.clear()
+    config.TRUSTED_PROXIES = 0
+    config.FAIL_MODE = "open"
 
 
 def test_blocks_after_limit():
@@ -20,16 +22,17 @@ def test_blocks_after_limit():
     assert "Retry-After" in response.headers
 
 
-def test_blocks_after_limit_when_redis_is_unavailable():
-    class UnavailableRedis:
-        async def eval(self, *args):
-            raise RedisError("Redis unavailable")
-
-    limiter.db = UnavailableRedis()
-    for _ in range(5):
-        assert client.get("/").status_code == 200
-    response = client.get("/")
-    assert response.status_code == 429
+def test_headers_on_allowed_and_blocked_responses():
+    ok = client.get("/")
+    assert ok.headers["X-RateLimit-Limit"] == "5"
+    assert ok.headers["X-RateLimit-Remaining"] == "4"
+    assert "Retry-After" not in ok.headers
+    for _ in range(4):
+        client.get("/")
+    blocked = client.get("/")
+    assert blocked.status_code == 429
+    assert blocked.headers["X-RateLimit-Remaining"] == "0"
+    assert int(blocked.headers["Retry-After"]) >= 1
 
 
 def test_api_key_has_its_own_limit():
@@ -42,3 +45,35 @@ def test_api_key_has_its_own_limit():
 def test_health_is_not_limited():
     for _ in range(30):
         assert client.get("/health").status_code == 200
+
+
+def test_spoofed_forwarded_for_does_not_help():
+    config.TRUSTED_PROXIES = 1
+    codes = [client.get("/", headers={"X-Forwarded-For": f"9.9.9.{i}, 1.2.3.4"}).status_code
+             for i in range(6)]
+    assert codes == [200] * 5 + [429]  # same real client, new fake IP each time
+
+
+def test_different_real_clients_have_separate_limits():
+    config.TRUSTED_PROXIES = 1
+    for _ in range(6):
+        client.get("/", headers={"X-Forwarded-For": "1.1.1.1"})
+    assert client.get("/", headers={"X-Forwarded-For": "2.2.2.2"}).status_code == 200
+
+
+class BrokenRedis:
+    async def eval(self, *args):
+        raise RedisConnectionError("down")
+
+
+def test_redis_down_fails_open_by_default():
+    limiter.db = BrokenRedis()
+    assert client.get("/").status_code == 200
+
+
+def test_redis_down_can_fail_closed():
+    limiter.db = BrokenRedis()
+    config.FAIL_MODE = "closed"
+    response = client.get("/")
+    assert response.status_code == 503
+    assert "Retry-After" in response.headers

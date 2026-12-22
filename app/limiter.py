@@ -1,15 +1,12 @@
 """Token bucket: each request takes a token, tokens refill over time."""
-import logging
 import time
 
 import redis.asyncio as redis
-from redis.exceptions import RedisError
 
 from app import config
 
 db = redis.from_url(config.REDIS_URL, socket_timeout=1) if config.REDIS_URL else None
 buckets = {}  # in-memory storage: key -> (tokens, last_time)
-log = logging.getLogger("uvicorn.error")
 
 # Redis runs this as one step, so two requests can't take the same token
 LUA = """
@@ -34,11 +31,8 @@ return {allowed, tostring(tokens)}
 async def take_token(key, capacity, rate):
     """Return (allowed, tokens_left)."""
     if db:
-        try:
-            allowed, tokens = await db.eval(LUA, 1, key, capacity, rate)
-            return bool(allowed), float(tokens)
-        except RedisError:
-            log.warning("Redis unavailable; enforcing rate limit in process memory", exc_info=True)
+        allowed, tokens = await db.eval(LUA, 1, key, capacity, rate)
+        return bool(allowed), float(tokens)
 
     now = time.monotonic()
     tokens, last = buckets.get(key, (capacity, now))
@@ -47,4 +41,8 @@ async def take_token(key, capacity, rate):
     if allowed:
         tokens -= 1
     buckets[key] = (tokens, now)
+    if len(buckets) > 10_000:  # forget clients whose bucket is full again
+        for k, (t, last) in list(buckets.items()):
+            if t + (now - last) * rate >= capacity:
+                del buckets[k]
     return allowed, tokens

@@ -27,7 +27,7 @@
   document.getElementById("send").onclick = async () => {
     const item = document.createElement("li");
     try {
-      const res = await fetch("/api/request", { cache: "no-store" });
+      const res = await fetch("/", { cache: "no-store" });
       document.getElementById("count").textContent = res.headers.get("X-RateLimit-Remaining") ?? "?";
       if (res.ok) {
         item.className = "ok";

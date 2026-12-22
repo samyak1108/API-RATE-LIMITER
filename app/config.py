@@ -9,3 +9,10 @@ API_KEYS = dict(p.split(":") for p in os.getenv("API_KEYS", "").split(",") if p)
 
 # Empty means: keep counts in memory
 REDIS_URL = os.getenv("REDIS_URL")
+
+# How many proxies sit in front of the app (they each add one address to
+# X-Forwarded-For). 0 = ignore that header and use the direct connection.
+TRUSTED_PROXIES = int(os.getenv("TRUSTED_PROXIES", "0"))
+
+# If Redis is down: "open" = allow requests, "closed" = reject with 503
+FAIL_MODE = os.getenv("FAIL_MODE", "open")
