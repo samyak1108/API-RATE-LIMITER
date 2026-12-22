@@ -10,6 +10,7 @@ client = TestClient(app)
 def setup_function():
     limiter.db = None
     limiter.buckets.clear()
+    getattr(limiter, "counts").clear()
     config.TRUSTED_PROXIES = 0
     config.FAIL_MODE = "open"
 
@@ -65,6 +66,9 @@ class BrokenRedis:
     async def eval(self, *args):
         raise RedisConnectionError("down")
 
+    def pipeline(self):
+        raise RedisConnectionError("down")
+
 
 def test_redis_down_fails_open_by_default():
     limiter.db = BrokenRedis()
@@ -85,3 +89,21 @@ def test_browser_gets_page_without_using_a_token():
         assert page.status_code == 200
         assert "text/html" in page.headers["content-type"]
     assert client.get("/").headers["X-RateLimit-Remaining"] == "4"
+
+
+def test_stats_count_allowed_and_blocked():
+    for _ in range(7):
+        client.get("/")
+    data = client.get("/stats").json()
+    assert data["available"] is True
+    assert len(data["allowed"]) == len(data["blocked"]) == 60
+    assert sum(data["allowed"]) == 5
+    assert sum(data["blocked"]) == 2
+
+
+def test_stats_survives_redis_down_and_is_not_limited():
+    limiter.db = BrokenRedis()
+    for _ in range(10):
+        data = client.get("/stats").json()
+        assert data["available"] is False
+        assert sum(data["allowed"]) == 0

@@ -6,13 +6,20 @@
 <title>API Rate Limiter</title>
 <style>
   :root { color-scheme: light dark; }
-  body { font-family: system-ui, sans-serif; max-width: 28rem; margin: 3rem auto; padding: 0 1rem; text-align: center; }
+  body { font-family: system-ui, sans-serif; max-width: 36rem; margin: 3rem auto; padding: 0 1rem; text-align: center; }
   #count { font-size: 5rem; font-weight: 700; margin: 1rem 0 0; }
   button { font-size: 1.1rem; padding: .8rem 2rem; border: 0; border-radius: .5rem; background: #2563eb; color: white; cursor: pointer; }
   #log { list-style: none; padding: 0; font-size: .85rem; }
   #log li { width: fit-content; padding: .2rem .7rem; margin: .3rem auto; border-radius: 1rem; color: white; }
   .ok { background: #15803d; }
   .blocked { background: #b91c1c; }
+  section { margin-top: 2.5rem; }
+  h2 { font-size: 1.1rem; margin-bottom: .2rem; }
+  #chart { width: 100%; height: auto; display: block; }
+  #chart text { fill: currentColor; font-size: 11px; opacity: .7; }
+  #chart line { stroke: currentColor; opacity: .3; }
+  .legend, #note { font-size: .85rem; opacity: .85; }
+  .dot { display: inline-block; width: .7rem; height: .7rem; border-radius: 2px; margin: 0 .3rem 0 .8rem; }
 </style>
 </head>
 <body>
@@ -22,8 +29,50 @@
   <p>requests remaining</p>
   <button id="send">Send request</button>
   <ul id="log"></ul>
+
+  <section>
+    <h2>Live traffic</h2>
+    <p class="legend">Requests per second, last 60 seconds, all visitors
+      <span class="dot ok"></span>allowed<span class="dot blocked"></span>blocked</p>
+    <svg id="chart" viewBox="0 0 600 170" role="img" aria-label="Allowed and blocked requests per second over the last 60 seconds"></svg>
+    <p id="note">Loading…</p>
+  </section>
+
 <script>
   const log = document.getElementById("log");
+  const chart = document.getElementById("chart");
+  const note = document.getElementById("note");
+
+  function draw(d) {
+    const n = d.allowed.length, W = 600, H = 140, bar = W / n;
+    const max = Math.max(5, ...d.allowed.map((a, i) => a + d.blocked[i]));
+    let svg = "";
+    for (let i = 0; i < n; i++) {
+      const ah = d.allowed[i] / max * H, bh = d.blocked[i] / max * H;
+      if (ah) svg += `<rect x="${i * bar + 1}" y="${H - ah}" width="${bar - 2}" height="${ah}" fill="#15803d"/>`;
+      if (bh) svg += `<rect x="${i * bar + 1}" y="${H - ah - bh}" width="${bar - 2}" height="${bh}" fill="#b91c1c"/>`;
+    }
+    svg += `<line x1="0" y1="${H}" x2="${W}" y2="${H}"/>`;
+    svg += `<text x="0" y="${H + 14}">60s ago</text>`;
+    svg += `<text x="${W}" y="${H + 14}" text-anchor="end">now</text>`;
+    svg += `<text x="0" y="10">max ${max}/s</text>`;
+    chart.innerHTML = svg;
+    const sum = a => a.reduce((x, y) => x + y, 0);
+    note.textContent = d.available
+      ? `Last 60s: ${sum(d.allowed)} allowed, ${sum(d.blocked)} blocked`
+      : "Stats unavailable right now";
+  }
+
+  async function refresh() {
+    if (document.hidden) return;
+    try {
+      const res = await fetch("/stats", { cache: "no-store" });
+      draw(await res.json());
+    } catch {
+      note.textContent = "Stats unavailable right now";
+    }
+  }
+
   document.getElementById("send").onclick = async () => {
     const item = document.createElement("li");
     try {
@@ -45,7 +94,12 @@
     }
     log.prepend(item);
     if (log.children.length > 8) log.lastChild.remove();
+    refresh();
   };
+
+  refresh();
+  setInterval(refresh, 3000);
+  document.addEventListener("visibilitychange", refresh);
 </script>
 </body>
 </html>

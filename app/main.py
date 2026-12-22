@@ -1,6 +1,7 @@
 """The web app: checks the limit before every request."""
 import logging
 import math
+import time
 from pathlib import Path
 
 from fastapi import FastAPI, Request
@@ -12,7 +13,7 @@ from app.ip import client_ip
 
 app = FastAPI()
 log = logging.getLogger("uvicorn.error")
-FREE_PATHS = ("/health", "/demo", "/whoami")  # never rate limited
+FREE_PATHS = ("/health", "/demo", "/whoami", "/stats")  # never rate limited
 PAGE = Path(__file__).parent / "demo.html"
 
 
@@ -67,6 +68,19 @@ def home(request: Request):
 @app.get("/health")
 def health():
     return {"status": "ok"}
+
+
+@app.get("/stats")
+async def stats():
+    """Allowed vs blocked requests per second, last 60 seconds (no client data)."""
+    try:
+        allowed, blocked = await limiter.series() # type: ignore
+        available = True
+    except RedisError:
+        allowed = blocked = [0] * limiter.WINDOW # type: ignore
+        available = False
+    return {"window": limiter.WINDOW, "allowed": allowed, # type: ignore
+            "blocked": blocked, "available": available}
 
 
 @app.get("/whoami")
