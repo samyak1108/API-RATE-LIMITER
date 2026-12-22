@@ -1,3 +1,4 @@
+![tests](https://github.com/samyak1108/API-RATE-LIMITER/actions/workflows/ci.yml/badge.svg)
 # API Rate Limiter
 
 Token bucket rate limiter built with FastAPI and Redis.
