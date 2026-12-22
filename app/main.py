@@ -7,12 +7,13 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 from redis.exceptions import RedisError
 
-from app import config, limiter
+from app import admin, config, insights, limiter
 from app.ip import client_ip
 
 app = FastAPI()
+app.include_router(admin.router)
 log = logging.getLogger("uvicorn.error")
-FREE_PATHS = ("/health", "/demo", "/whoami", "/stats")  # never rate limited
+FREE_PATHS = ("/health", "/demo", "/whoami", "/stats", "/insights")  # never rate limited
 PAGE = Path(__file__).parent / "demo.html"
 
 
@@ -32,6 +33,8 @@ async def rate_limit(request: Request, call_next):
         plan, key = config.API_KEYS[api_key], f"key:{api_key}"
     else:
         plan, key = "anonymous", f"ip:{client_ip(request)}"
+    client = limiter.client_label(key)  # anonymous name used in the admin stats
+
     path = request.url.path
     route_plans = config.ROUTE_LIMITS.get(path)
     if route_plans:  # this route has its own limits and its own bucket
@@ -39,10 +42,14 @@ async def rate_limit(request: Request, call_next):
         key += f":{path}"
     else:
         capacity, rate = config.PLANS[plan]
+    # Only known routes get their own name in the stats, so strangers
+    # cannot fill the stats with made-up paths.
+    route = path if (route_plans or path == "/") else "other"
 
     # 2. Do they have a token left?
     try:
-        allowed, tokens = await limiter.take_token(key, capacity, rate)
+        allowed, tokens = await limiter.take_token(
+            key, capacity, rate, client=client, plan=plan, route=route)
     except RedisError:
         log.exception("Redis unavailable (FAIL_MODE=%s)", config.FAIL_MODE)
         if config.FAIL_MODE == "closed":
@@ -92,6 +99,12 @@ async def stats():
         available = False
     return {"window": limiter.WINDOW, "allowed": allowed,
             "blocked": blocked, "available": available}
+
+
+@app.get("/insights")
+async def public_insights():
+    """One shared, cached AI report about recent traffic (aggregate numbers only)."""
+    return await insights.public_report()
 
 
 @app.get("/whoami")

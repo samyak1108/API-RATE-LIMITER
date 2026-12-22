@@ -1,6 +1,7 @@
 fastapi
 uvicorn
 redis
+anthropic
 python-dotenv
 pytest
 httpx

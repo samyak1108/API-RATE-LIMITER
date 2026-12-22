@@ -61,6 +61,5 @@ Each client has a bucket of tokens. A request takes one token; tokens refill at 
 
 Find the right `TRUSTED_PROXIES` value: open `/whoami` on your live site with `TRUSTED_PROXIES` unset. `x_forwarded_for` lists the addresses added in front of the app; set `TRUSTED_PROXIES` to how many there are, then check that `ip_used_for_limit` is your own public IP. Then call it with `-H "X-Forwarded-For: 9.9.9.9"`: the IP used must not change.
 
-## Limitations
-- Free Render services sleep when idle, so the first request can be slow
-- Limits are per client IP or key, not per route
+## Limits
+- Per-route limits: each route can have its own limits and bucket (`ROUTE_LIMITS`)

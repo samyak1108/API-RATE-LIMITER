@@ -72,6 +72,14 @@
   #chart line { stroke: var(--line); }
   #note { margin-top: .5rem; color: var(--muted); font-size: .9rem; }
 
+  .analyst { margin-top: 2.5rem; padding-top: 2rem; border-top: 1px solid var(--line); }
+  .analyst[hidden] { display: none; }
+  .report {
+    margin-top: 1rem; padding: 1rem 1.15rem; text-align: left; white-space: pre-line;
+    background: var(--surface); border: 1px solid var(--line); border-left: 4px solid var(--allowed); border-radius: 10px;
+  }
+  #reportMeta { margin-top: .6rem; color: var(--muted); font-size: .85rem; }
+
   footer { margin-top: 2.5rem; color: var(--muted); font-size: .9rem; }
   footer a { color: inherit; }
   @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
@@ -105,6 +113,13 @@
     </div>
     <svg id="chart" viewBox="0 0 600 170" role="img" aria-label="Allowed and blocked requests per second over the last 60 seconds"></svg>
     <p id="note">Loading…</p>
+  </section>
+
+  <section class="analyst" id="analyst" aria-labelledby="analystTitle" hidden>
+    <h2 id="analystTitle">AI traffic analyst</h2>
+    <p class="legend">Claude reads anonymous totals for the last 10 minutes and writes a short report. It sees counts per route, never IP addresses.</p>
+    <div id="report" class="report" aria-live="polite">Loading…</div>
+    <p id="reportMeta"></p>
   </section>
 
   <footer>Source code and tests on <a href="https://github.com/samyak1108/API-RATE-LIMITER">GitHub</a>.</footer>
@@ -186,10 +201,40 @@
     }
   }
 
+  const analyst = document.getElementById("analyst");
+  const report = document.getElementById("report");
+  const reportMeta = document.getElementById("reportMeta");
+
+  function ago(seconds) {
+    if (seconds < 90) return "just now";
+    return Math.round(seconds / 60) + " minutes ago";
+  }
+
+  async function loadReport() {
+    if (document.hidden) return;
+    try {
+      const d = await (await fetch("/insights", { cache: "no-store" })).json();
+      if (!d.enabled) { analyst.hidden = true; return; }
+      analyst.hidden = false;
+      if (d.analysis) {
+        report.textContent = d.analysis;
+        reportMeta.textContent = `Written ${ago(d.age_seconds)}. A new report is written at most every ${Math.round(d.refresh_seconds / 60)} minutes, and only when someone visits.` + (d.note ? " " + d.note : "");
+      } else {
+        report.textContent = d.note || "No report yet.";
+        reportMeta.textContent = "";
+      }
+    } catch {
+      analyst.hidden = false;
+      report.textContent = "The report is unavailable right now.";
+    }
+  }
+
   document.querySelectorAll(".send").forEach(b => b.onclick = () => send(b.dataset.path));
   refresh();
+  loadReport();
   setInterval(refresh, 3000);
-  document.addEventListener("visibilitychange", refresh);
+  setInterval(loadReport, 120000);
+  document.addEventListener("visibilitychange", () => { refresh(); loadReport(); });
 </script>
 </body>
 </html>

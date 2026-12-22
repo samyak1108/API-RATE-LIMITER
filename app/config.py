@@ -27,4 +27,18 @@ ROUTE_LIMITS = {
         "free": (10, 10 / 60),
         "pro": (50, 50 / 60),
     },
+    # Admin routes: separate buckets, so guessing the token or running up
+    # AI costs is slow even for someone who has not found the token yet.
+    "/admin/summary": {"anonymous": (10, 10 / 60)},
+    "/admin/insights": {"anonymous": (3, 3 / 60)},
 }
+
+# --- Admin and AI analyst (both are off until you set these) ---
+ADMIN_TOKEN = os.getenv("ADMIN_TOKEN")              # needed for /admin/*
+ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY")  # needed for the AI report
+INSIGHTS_MODEL = os.getenv("INSIGHTS_MODEL", "claude-haiku-5-5")
+
+# --- Public AI panel on the demo page (cost controls) ---
+INSIGHTS_REFRESH_SECONDS = int(os.getenv("INSIGHTS_REFRESH_SECONDS", "600"))  # new report at most this often
+INSIGHTS_DAILY_CAP = int(os.getenv("INSIGHTS_DAILY_CAP", "30"))               # reports per UTC day
+INSIGHTS_MIN_REQUESTS = int(os.getenv("INSIGHTS_MIN_REQUESTS", "10"))         # need this much traffic to bother

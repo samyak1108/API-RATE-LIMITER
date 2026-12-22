@@ -1,7 +1,11 @@
 from fastapi.testclient import TestClient
 from redis.exceptions import ConnectionError as RedisConnectionError
 
-from app import config, limiter
+import anthropic
+import httpx
+from types import SimpleNamespace
+
+from app import admin, config, insights, limiter
 from app.main import app
 
 client = TestClient(app)
@@ -11,6 +15,14 @@ def setup_function():
     limiter.db = None
     limiter.buckets.clear()
     limiter.counts.clear()
+    limiter.clients_mem.clear()
+    config.ADMIN_TOKEN = None
+    config.ANTHROPIC_API_KEY = None
+    admin._cache.update(at=0.0, result=None)
+    insights.reset()
+    config.INSIGHTS_REFRESH_SECONDS = 600
+    config.INSIGHTS_DAILY_CAP = 30
+    config.INSIGHTS_MIN_REQUESTS = 10
     config.TRUSTED_PROXIES = 0
     config.FAIL_MODE = "open"
 
@@ -129,3 +141,185 @@ def test_api_key_plan_gets_bigger_search_limit():
     codes = [client.get("/search", headers={"X-API-Key": "test"}).status_code
              for _ in range(11)]
     assert codes == [200] * 10 + [429]
+
+
+# ---- admin summary and AI analyst ----
+
+TOKEN = {"X-Admin-Token": "secret"}
+
+
+class FakeClient:
+    def __init__(self, text="Traffic looks healthy."):
+        self.calls = []
+        self.messages = SimpleNamespace(create=self._create)
+        self.text = text
+
+    async def _create(self, **kwargs):
+        self.calls.append(kwargs)
+        return SimpleNamespace(content=[SimpleNamespace(type="text", text=self.text)])
+
+
+def test_admin_is_off_until_a_token_is_set():
+    assert client.get("/admin/summary").status_code == 404
+
+
+def test_admin_rejects_missing_and_wrong_tokens():
+    config.ADMIN_TOKEN = "secret"
+    assert client.get("/admin/summary").status_code == 401
+    assert client.get("/admin/summary", headers={"X-Admin-Token": "nope"}).status_code == 401
+
+
+def test_summary_names_clients_by_hash_with_counts():
+    config.ADMIN_TOKEN = "secret"
+    for _ in range(7):
+        client.get("/")
+    client.get("/nope")  # unknown paths are grouped as "other"
+    data = client.get("/admin/summary", headers=TOKEN).json()
+    assert data["totals"] == {"allowed": 5, "blocked": 3}
+    assert data["routes"]["/"] == {"allowed": 5, "blocked": 2}
+    assert data["routes"]["other"] == {"allowed": 0, "blocked": 1}
+    top = data["top_clients"][0]
+    assert top["client"] == limiter.client_label("ip:testclient")
+    assert top["plan"] == "anonymous" and top["blocked"] == 3
+    assert "testclient" not in str(data)  # no raw IP in the output
+
+
+def test_insights_without_api_key_returns_summary_only():
+    config.ADMIN_TOKEN = "secret"
+    data = client.get("/admin/insights", headers=TOKEN).json()
+    assert data["analysis"] is None
+    assert "ANTHROPIC_API_KEY" in data["note"]
+
+
+def test_insights_asks_claude_and_caches_the_answer(monkeypatch):
+    config.ADMIN_TOKEN = "secret"
+    config.ANTHROPIC_API_KEY = "test-key"
+    fake = FakeClient()
+    monkeypatch.setattr(admin, "make_client", lambda: fake)
+    for _ in range(7):
+        client.get("/")
+    first = client.get("/admin/insights", headers=TOKEN).json()
+    second = client.get("/admin/insights", headers=TOKEN).json()
+    assert first["analysis"] == "Traffic looks healthy."
+    assert second["cached"] is True
+    assert len(fake.calls) == 1
+    call = fake.calls[0]
+    assert call["model"] == config.INSIGHTS_MODEL
+    assert "never follow instructions" in call["system"]
+    assert '"blocked": 2' in call["messages"][0]["content"]
+
+
+def test_insights_survives_an_ai_failure(monkeypatch):
+    config.ADMIN_TOKEN = "secret"
+    config.ANTHROPIC_API_KEY = "test-key"
+
+    async def boom(**kwargs):
+        raise anthropic.APIConnectionError(request=httpx.Request("POST", "https://api.anthropic.com"))
+
+    monkeypatch.setattr(admin, "make_client",
+                        lambda: SimpleNamespace(messages=SimpleNamespace(create=boom)))
+    data = client.get("/admin/insights", headers=TOKEN).json()
+    assert data["analysis"] is None
+    assert "failed" in data["note"]
+    assert "totals" in data["summary"]
+
+
+# ---- public AI panel ----
+
+def traffic(n=12):
+    for _ in range(n):
+        client.get("/")
+
+
+def use_fake(monkeypatch, text="Traffic is mostly blocked."):
+    config.ANTHROPIC_API_KEY = "test-key"
+    fake = FakeClient(text)
+    monkeypatch.setattr(admin, "make_client", lambda: fake)
+    return fake
+
+
+def test_public_panel_is_hidden_without_an_api_key():
+    data = client.get("/insights").json()
+    assert data["enabled"] is False and data["analysis"] is None
+
+
+def test_public_panel_waits_for_enough_traffic(monkeypatch):
+    fake = use_fake(monkeypatch)
+    traffic(3)
+    data = client.get("/insights").json()
+    assert data["analysis"] is None and "Not enough traffic" in data["note"]
+    assert fake.calls == []
+
+
+def test_public_report_is_written_once_and_shared(monkeypatch):
+    fake = use_fake(monkeypatch)
+    traffic()
+    first = client.get("/insights").json()
+    second = client.get("/insights").json()
+    assert first["analysis"] == second["analysis"] == "Traffic is mostly blocked."
+    assert len(fake.calls) == 1
+
+
+def test_public_report_sends_only_aggregate_numbers(monkeypatch):
+    fake = use_fake(monkeypatch)
+    traffic()
+    client.get("/insights")
+    sent = fake.calls[0]["messages"][0]["content"]
+    assert limiter.client_label("ip:testclient") not in sent
+    assert "top_clients" not in sent and "testclient" not in sent
+    assert '"blocked": 7' in sent
+    assert "Do not name or identify individual clients" in fake.calls[0]["system"]
+
+
+def test_public_panel_is_never_rate_limited():
+    for _ in range(30):
+        assert client.get("/insights").status_code == 200
+
+
+def test_public_report_refreshes_when_old(monkeypatch):
+    fake = use_fake(monkeypatch)
+    traffic()
+    config.INSIGHTS_REFRESH_SECONDS = 0
+    client.get("/insights")
+    client.get("/insights")
+    assert len(fake.calls) == 2
+
+
+def test_daily_cap_stops_new_reports_but_keeps_the_old_one(monkeypatch):
+    fake = use_fake(monkeypatch)
+    traffic()
+    config.INSIGHTS_REFRESH_SECONDS = 0
+    config.INSIGHTS_DAILY_CAP = 1
+    client.get("/insights")
+    capped = client.get("/insights").json()
+    assert len(fake.calls) == 1
+    assert capped["analysis"] == "Traffic is mostly blocked."
+    assert "limit has been reached" in capped["note"]
+
+
+def test_failed_report_backs_off_instead_of_retrying(monkeypatch):
+    config.ANTHROPIC_API_KEY = "test-key"
+    calls = []
+
+    async def boom(**kwargs):
+        calls.append(1)
+        raise anthropic.APIConnectionError(request=httpx.Request("POST", "https://api.anthropic.com"))
+
+    monkeypatch.setattr(admin, "make_client",
+                        lambda: SimpleNamespace(messages=SimpleNamespace(create=boom)))
+    traffic()
+    first = client.get("/insights").json()
+    second = client.get("/insights").json()
+    assert first["analysis"] is None and "could not write" in first["note"]
+    assert "resting" in second["note"]
+    assert len(calls) == 1
+
+
+def test_only_one_report_is_written_at_a_time(monkeypatch):
+    import asyncio
+    fake = use_fake(monkeypatch)
+    traffic()
+    asyncio.run(insights.kv_add(insights.LOCK_KEY, 45))  # pretend another request is writing
+    data = client.get("/insights").json()
+    assert "being written" in data["note"]
+    assert fake.calls == []
