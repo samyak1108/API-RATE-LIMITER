@@ -5,43 +5,156 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>API Rate Limiter</title>
 <style>
-  :root { color-scheme: light dark; }
-  body { font-family: system-ui, sans-serif; max-width: 36rem; margin: 3rem auto; padding: 0 1rem; text-align: center; }
-  #count { font-size: 5rem; font-weight: 700; margin: 1rem 0 0; }
-  button { font-size: 1.1rem; padding: .8rem 2rem; border: 0; border-radius: .5rem; background: #2563eb; color: white; cursor: pointer; }
-  #log { list-style: none; padding: 0; font-size: .85rem; }
-  #log li { width: fit-content; padding: .2rem .7rem; margin: .3rem auto; border-radius: 1rem; color: white; }
-  .ok { background: #15803d; }
-  .blocked { background: #b91c1c; }
-  section { margin-top: 2.5rem; }
-  h2 { font-size: 1.1rem; margin-bottom: .2rem; }
-  #chart { width: 100%; height: auto; display: block; }
-  #chart text { fill: currentColor; font-size: 11px; opacity: .7; }
-  #chart line { stroke: currentColor; opacity: .3; }
-  .legend, #note { font-size: .85rem; opacity: .85; }
-  .dot { display: inline-block; width: .7rem; height: .7rem; border-radius: 2px; margin: 0 .3rem 0 .8rem; }
+  :root {
+    color-scheme: light dark;
+    --bg: #eef2f6; --surface: #ffffff; --line: #d3dae1;
+    --ink: #17202a; --muted: #566373;
+    --allowed: #12805c; --blocked: #c8372d; --action: #1f2d3d; --action-ink: #ffffff;
+    --glow: rgba(18, 128, 92, .12);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #11161c; --surface: #1a2129; --line: #2c3640;
+      --ink: #e8edf2; --muted: #9aa6b2;
+      --allowed: #3fb68b; --blocked: #ef6b5f; --action: #e8edf2; --action-ink: #11161c;
+      --glow: rgba(63, 182, 139, .14);
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; text-align: center; color: var(--ink);
+    font: 1rem/1.55 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    background: radial-gradient(60rem 28rem at 50% -8rem, var(--glow), transparent 70%), var(--bg);
+  }
+  main { max-width: 38rem; margin: 0 auto; padding: 3rem 1.25rem 2.5rem; }
+  h1 { font-size: clamp(2rem, 7vw, 3rem); line-height: 1.1; letter-spacing: -0.03em; margin: 0 0 .75rem; }
+  h2 { font-size: 1.15rem; margin: 0 0 .25rem; letter-spacing: -0.01em; }
+  p { margin: 0; }
+  .lead { color: var(--muted); max-width: 31rem; margin: 0 auto; }
+  code { font-family: ui-monospace, "Cascadia Code", Menlo, Consolas, monospace; font-size: .92em; }
+
+  .card {
+    margin-top: 2rem; padding: 2rem 1.25rem 1.5rem; background: var(--surface);
+    border: 1px solid var(--line); border-radius: 16px;
+    box-shadow: 0 10px 30px -18px rgba(0, 0, 0, .35);
+  }
+  #count { font-size: clamp(4.5rem, 18vw, 6.5rem); font-weight: 800; line-height: 1; letter-spacing: -0.04em; color: var(--allowed); transition: color .25s; }
+  #count.blocked { color: var(--blocked); }
+  #caption { margin-top: .4rem; color: var(--muted); }
+  .bar { height: .55rem; max-width: 18rem; margin: 1rem auto 0; background: var(--line); border-radius: 99px; overflow: hidden; }
+  #fill { height: 100%; width: 0; background: var(--allowed); border-radius: 99px; transition: width .3s, background-color .25s; }
+  #fill.blocked { background: var(--blocked); }
+
+  .buttons { display: flex; flex-direction: column; align-items: center; gap: .7rem; margin-top: 1.75rem; }
+  button {
+    width: 100%; max-width: 18rem; font: inherit; font-weight: 600; padding: .8rem 1.2rem;
+    border-radius: 10px; cursor: pointer; border: 1px solid var(--action);
+    background: var(--action); color: var(--action-ink); transition: transform .08s, filter .15s;
+  }
+  button.secondary { background: transparent; color: var(--ink); border-color: var(--line); }
+  button small { display: block; font-weight: 400; opacity: .75; font-size: .82rem; }
+  button:hover { filter: brightness(1.12); }
+  button:active { transform: translateY(1px); }
+  button:focus-visible { outline: 3px solid var(--allowed); outline-offset: 2px; }
+
+  .log { list-style: none; margin: 1.5rem 0 0; padding: 0; display: flex; flex-direction: column; align-items: center; gap: .35rem; min-height: 1.5rem; }
+  .log li { padding: .2rem .8rem; border-radius: 99px; font-size: .85rem; color: #fff; background: var(--allowed); }
+  .log li.blocked { background: var(--blocked); }
+  .log .path { font-family: ui-monospace, Menlo, Consolas, monospace; margin-right: .35rem; opacity: .9; }
+
+  .traffic { margin-top: 2.5rem; padding-top: 2rem; border-top: 1px solid var(--line); }
+  .legend { display: flex; flex-wrap: wrap; gap: .4rem 1rem; justify-content: center; margin-top: .3rem; color: var(--muted); font-size: .9rem; }
+  .swatch { display: inline-block; width: .7rem; height: .7rem; border-radius: 3px; margin-right: .35rem; }
+  #chart { width: 100%; height: auto; display: block; margin-top: 1rem; }
+  #chart .a { fill: var(--allowed); }
+  #chart .b { fill: var(--blocked); }
+  #chart text { fill: var(--muted); font-size: 11px; }
+  #chart line { stroke: var(--line); }
+  #note { margin-top: .5rem; color: var(--muted); font-size: .9rem; }
+
+  footer { margin-top: 2.5rem; color: var(--muted); font-size: .9rem; }
+  footer a { color: inherit; }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 </style>
 </head>
 <body>
+<main>
   <h1>API Rate Limiter</h1>
-  <p>Token bucket with FastAPI and Redis. You get 5 requests, then 1 more every 12 seconds.</p>
-  <p id="count">?</p>
-  <p>requests remaining</p>
-  <button id="send">Send request</button>
-  <ul id="log"></ul>
+  <p class="lead">A token bucket built with FastAPI and Redis. Every request spends a token, and tokens refill slowly. Spend them all and the API answers 429.</p>
 
-  <section>
-    <h2>Live traffic</h2>
-    <p class="legend">Requests per second, last 60 seconds, all visitors
-      <span class="dot ok"></span>allowed<span class="dot blocked"></span>blocked</p>
+  <section class="card" aria-labelledby="try">
+    <h2 id="try">Try it</h2>
+    <div id="count" aria-live="polite">–</div>
+    <p id="caption">Send a request to see your tokens.</p>
+    <div class="bar"><div id="fill"></div></div>
+
+    <div class="buttons">
+      <button class="send" data-path="/">Send to /<small>5 tokens, 1 refills every 12 seconds</small></button>
+      <button class="send secondary" data-path="/search">Send to /search<small>stricter: 2 tokens, own bucket</small></button>
+    </div>
+
+    <ul id="log" class="log" aria-live="polite"></ul>
+  </section>
+
+  <section class="traffic" aria-labelledby="traffic">
+    <h2 id="traffic">Live traffic</h2>
+    <div class="legend">
+      <span>Requests per second from all visitors, last 60 seconds</span>
+      <span><span class="swatch" style="background:var(--allowed)"></span>allowed</span>
+      <span><span class="swatch" style="background:var(--blocked)"></span>blocked</span>
+    </div>
     <svg id="chart" viewBox="0 0 600 170" role="img" aria-label="Allowed and blocked requests per second over the last 60 seconds"></svg>
     <p id="note">Loading…</p>
   </section>
+
+  <footer>Source code and tests on <a href="https://github.com/samyak1108/API-RATE-LIMITER">GitHub</a>.</footer>
+</main>
 
 <script>
   const log = document.getElementById("log");
   const chart = document.getElementById("chart");
   const note = document.getElementById("note");
+  const count = document.getElementById("count");
+  const caption = document.getElementById("caption");
+  const fill = document.getElementById("fill");
+
+  function showCount(path, limit, left, blocked, retry) {
+    count.textContent = left;
+    count.classList.toggle("blocked", blocked);
+    fill.classList.toggle("blocked", blocked);
+    fill.style.width = (left / limit * 100) + "%";
+    caption.textContent = blocked
+      ? `No tokens left on ${path}. The next one arrives in ${retry} seconds.`
+      : `${left} of ${limit} tokens left on ${path}`;
+  }
+
+  function addLog(path, text, blocked) {
+    const item = document.createElement("li");
+    if (blocked) item.className = "blocked";
+    const p = document.createElement("span");
+    p.className = "path";
+    p.textContent = path;
+    item.append(p, text);
+    log.prepend(item);
+    if (log.children.length > 5) log.lastChild.remove();
+  }
+
+  async function send(path) {
+    try {
+      const res = await fetch(path, { cache: "no-store", headers: { Accept: "application/json" } });
+      const limit = Number(res.headers.get("X-RateLimit-Limit"));
+      const left = Number(res.headers.get("X-RateLimit-Remaining"));
+      const retry = res.headers.get("Retry-After");
+      if (limit) showCount(path, limit, left, res.status === 429, retry);
+      if (res.ok) addLog(path, "allowed", false);
+      else if (res.status === 429) addLog(path, `blocked, retry in ${retry}s`, true);
+      else if (res.status === 404) addLog(path, "not found: is the app up to date?", true);
+      else addLog(path, `error ${res.status}`, true);
+    } catch {
+      addLog(path, "could not reach the app. Open this page from the app's own address", true);
+    }
+    refresh();
+  }
 
   function draw(d) {
     const n = d.allowed.length, W = 600, H = 140, bar = W / n;
@@ -49,18 +162,18 @@
     let svg = "";
     for (let i = 0; i < n; i++) {
       const ah = d.allowed[i] / max * H, bh = d.blocked[i] / max * H;
-      if (ah) svg += `<rect x="${i * bar + 1}" y="${H - ah}" width="${bar - 2}" height="${ah}" fill="#15803d"/>`;
-      if (bh) svg += `<rect x="${i * bar + 1}" y="${H - ah - bh}" width="${bar - 2}" height="${bh}" fill="#b91c1c"/>`;
+      if (ah) svg += `<rect class="a" x="${i * bar + 1}" y="${H - ah}" width="${bar - 2}" height="${ah}" rx="1"/>`;
+      if (bh) svg += `<rect class="b" x="${i * bar + 1}" y="${H - ah - bh}" width="${bar - 2}" height="${bh}" rx="1"/>`;
     }
     svg += `<line x1="0" y1="${H}" x2="${W}" y2="${H}"/>`;
-    svg += `<text x="0" y="${H + 14}">60s ago</text>`;
-    svg += `<text x="${W}" y="${H + 14}" text-anchor="end">now</text>`;
-    svg += `<text x="0" y="10">max ${max}/s</text>`;
+    svg += `<text x="0" y="${H + 15}">60 seconds ago</text>`;
+    svg += `<text x="${W}" y="${H + 15}" text-anchor="end">now</text>`;
+    svg += `<text x="0" y="10">${max} per second</text>`;
     chart.innerHTML = svg;
     const sum = a => a.reduce((x, y) => x + y, 0);
     note.textContent = d.available
-      ? `Last 60s: ${sum(d.allowed)} allowed, ${sum(d.blocked)} blocked`
-      : "Stats unavailable right now";
+      ? `Last 60 seconds: ${sum(d.allowed)} allowed, ${sum(d.blocked)} blocked.`
+      : "Stats are unavailable right now.";
   }
 
   async function refresh() {
@@ -69,34 +182,11 @@
       const res = await fetch("/stats", { cache: "no-store" });
       draw(await res.json());
     } catch {
-      note.textContent = "Stats unavailable right now";
+      note.textContent = "Stats are unavailable right now.";
     }
   }
 
-  document.getElementById("send").onclick = async () => {
-    const item = document.createElement("li");
-    try {
-      const res = await fetch("/", { cache: "no-store", headers: { Accept: "application/json" } });
-      document.getElementById("count").textContent = res.headers.get("X-RateLimit-Remaining") ?? "?";
-      if (res.ok) {
-        item.className = "ok";
-        item.textContent = "Allowed";
-      } else if (res.status === 429) {
-        item.className = "blocked";
-        item.textContent = "Blocked · retry in " + res.headers.get("Retry-After") + "s";
-      } else {
-        item.className = "blocked";
-        item.textContent = "Error " + res.status;
-      }
-    } catch {
-      item.className = "blocked";
-      item.textContent = "Could not reach the server";
-    }
-    log.prepend(item);
-    if (log.children.length > 8) log.lastChild.remove();
-    refresh();
-  };
-
+  document.querySelectorAll(".send").forEach(b => b.onclick = () => send(b.dataset.path));
   refresh();
   setInterval(refresh, 3000);
   document.addEventListener("visibilitychange", refresh);
