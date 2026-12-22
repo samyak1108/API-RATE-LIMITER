@@ -77,3 +77,11 @@ def test_redis_down_can_fail_closed():
     response = client.get("/")
     assert response.status_code == 503
     assert "Retry-After" in response.headers
+
+
+def test_browser_gets_page_without_using_a_token():
+    for _ in range(10):
+        page = client.get("/", headers={"Accept": "text/html"})
+        assert page.status_code == 200
+        assert "text/html" in page.headers["content-type"]
+    assert client.get("/").headers["X-RateLimit-Remaining"] == "4"

@@ -13,11 +13,17 @@ from app.ip import client_ip
 app = FastAPI()
 log = logging.getLogger("uvicorn.error")
 FREE_PATHS = ("/health", "/demo", "/whoami")  # never rate limited
+PAGE = Path(__file__).parent / "demo.html"
+
+
+def wants_page(request: Request) -> bool:
+    """True when a browser opens the home address (not an API call)."""
+    return request.url.path == "/" and "text/html" in request.headers.get("accept", "")
 
 
 @app.middleware("http")
 async def rate_limit(request: Request, call_next):
-    if request.url.path in FREE_PATHS:
+    if request.url.path in FREE_PATHS or wants_page(request):
         return await call_next(request)
 
     # 1. Who is calling?
@@ -52,7 +58,9 @@ async def rate_limit(request: Request, call_next):
 
 
 @app.get("/")
-def home():
+def home(request: Request):
+    if wants_page(request):
+        return FileResponse(PAGE)
     return {"message": "Request allowed"}
 
 
@@ -70,4 +78,4 @@ def whoami(request: Request):
 
 @app.get("/demo")
 def demo():
-    return FileResponse(Path(__file__).parent / "demo.html")
+    return FileResponse(PAGE)
