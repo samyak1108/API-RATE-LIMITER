@@ -10,7 +10,7 @@ client = TestClient(app)
 def setup_function():
     limiter.db = None
     limiter.buckets.clear()
-    getattr(limiter, "counts").clear()
+    limiter.counts.clear()
     config.TRUSTED_PROXIES = 0
     config.FAIL_MODE = "open"
 
@@ -107,3 +107,25 @@ def test_stats_survives_redis_down_and_is_not_limited():
         data = client.get("/stats").json()
         assert data["available"] is False
         assert sum(data["allowed"]) == 0
+
+
+def test_search_route_has_a_stricter_limit():
+    codes = [client.get("/search?q=x").status_code for _ in range(3)]
+    assert codes == [200, 200, 429]
+    blocked = client.get("/search")
+    assert blocked.headers["X-RateLimit-Limit"] == "2"
+
+
+def test_routes_do_not_share_buckets():
+    for _ in range(3):
+        client.get("/search")
+    home = client.get("/")
+    assert home.status_code == 200
+    assert home.headers["X-RateLimit-Remaining"] == "4"
+
+
+def test_api_key_plan_gets_bigger_search_limit():
+    config.API_KEYS["test"] = "free"
+    codes = [client.get("/search", headers={"X-API-Key": "test"}).status_code
+             for _ in range(11)]
+    assert codes == [200] * 10 + [429]

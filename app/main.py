@@ -1,7 +1,6 @@
 """The web app: checks the limit before every request."""
 import logging
 import math
-import time
 from pathlib import Path
 
 from fastapi import FastAPI, Request
@@ -33,7 +32,13 @@ async def rate_limit(request: Request, call_next):
         plan, key = config.API_KEYS[api_key], f"key:{api_key}"
     else:
         plan, key = "anonymous", f"ip:{client_ip(request)}"
-    capacity, rate = config.PLANS[plan]
+    path = request.url.path
+    route_plans = config.ROUTE_LIMITS.get(path)
+    if route_plans:  # this route has its own limits and its own bucket
+        capacity, rate = route_plans.get(plan, config.PLANS[plan])
+        key += f":{path}"
+    else:
+        capacity, rate = config.PLANS[plan]
 
     # 2. Do they have a token left?
     try:
@@ -65,6 +70,12 @@ def home(request: Request):
     return {"message": "Request allowed"}
 
 
+@app.get("/search")
+def search(q: str = ""):
+    """Example of an expensive route that gets a stricter limit."""
+    return {"query": q, "results": []}
+
+
 @app.get("/health")
 def health():
     return {"status": "ok"}
@@ -74,12 +85,12 @@ def health():
 async def stats():
     """Allowed vs blocked requests per second, last 60 seconds (no client data)."""
     try:
-        allowed, blocked = await limiter.series() # type: ignore
+        allowed, blocked = await limiter.series()
         available = True
     except RedisError:
-        allowed = blocked = [0] * limiter.WINDOW # type: ignore
+        allowed = blocked = [0] * limiter.WINDOW
         available = False
-    return {"window": limiter.WINDOW, "allowed": allowed, # type: ignore
+    return {"window": limiter.WINDOW, "allowed": allowed,
             "blocked": blocked, "available": available}
 
 

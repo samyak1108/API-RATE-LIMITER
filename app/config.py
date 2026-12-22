@@ -16,3 +16,15 @@ TRUSTED_PROXIES = int(os.getenv("TRUSTED_PROXIES", "0"))
 
 # If Redis is down: "open" = allow requests, "closed" = reject with 503
 FAIL_MODE = os.getenv("FAIL_MODE", "open")
+
+# Routes with their own limits. Each listed route also gets its own bucket,
+# so using /search never uses up your tokens for other routes.
+# Format: path -> plan -> (burst capacity, tokens added per second)
+# Routes not listed here share the plan limits in PLANS above.
+ROUTE_LIMITS = {
+    "/search": {
+        "anonymous": (2, 2 / 60),
+        "free": (10, 10 / 60),
+        "pro": (50, 50 / 60),
+    },
+}

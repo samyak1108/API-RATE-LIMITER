@@ -4,7 +4,7 @@
 Token bucket rate limiter built with FastAPI and Redis.
 
 **Live demo:** https://api-rate-limiter-b6r6.onrender.com/demo
-
+- Live chart on the demo page: allowed vs blocked requests per second (/stats)
 ## Features
 - Limits by API key, or by client IP when there is no valid key
 - Plans: anonymous (5/min), free (20/min), pro (100/min)
