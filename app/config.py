@@ -42,3 +42,10 @@ INSIGHTS_MODEL = os.getenv("INSIGHTS_MODEL", "claude-haiku-5-5")
 INSIGHTS_REFRESH_SECONDS = int(os.getenv("INSIGHTS_REFRESH_SECONDS", "600"))  # new report at most this often
 INSIGHTS_DAILY_CAP = int(os.getenv("INSIGHTS_DAILY_CAP", "30"))               # reports per UTC day
 INSIGHTS_MIN_REQUESTS = int(os.getenv("INSIGHTS_MIN_REQUESTS", "10"))         # need this much traffic to bother
+
+# Which algorithm decides who gets through:
+#   token_bucket    allows bursts, then a steady refill (default)
+#   sliding_window  never allows more than N requests in any rolling window
+ALGORITHM = os.getenv("ALGORITHM", "token_bucket")
+if ALGORITHM not in ("token_bucket", "sliding_window"):
+    raise ValueError("ALGORITHM must be token_bucket or sliding_window")

@@ -88,17 +88,17 @@
 <body>
 <main>
   <h1>API Rate Limiter</h1>
-  <p class="lead">A token bucket built with FastAPI and Redis. Every request spends a token, and tokens refill slowly. Spend them all and the API answers 429.</p>
+  <p class="lead">A rate limiter built with FastAPI and Redis. <span id="algo">Spend your allowance and the API answers 429.</span></p>
 
   <section class="card" aria-labelledby="try">
     <h2 id="try">Try it</h2>
     <div id="count" aria-live="polite">–</div>
-    <p id="caption">Send a request to see your tokens.</p>
+    <p id="caption">Send a request to see how many you have left.</p>
     <div class="bar"><div id="fill"></div></div>
 
     <div class="buttons">
-      <button class="send" data-path="/">Send to /<small>5 tokens, 1 refills every 12 seconds</small></button>
-      <button class="send secondary" data-path="/search">Send to /search<small>stricter: 2 tokens, own bucket</small></button>
+      <button class="send" data-path="/">Send to /<small>5 per minute</small></button>
+      <button class="send secondary" data-path="/search">Send to /search<small>stricter: 2 per minute, separate limit</small></button>
     </div>
 
     <ul id="log" class="log" aria-live="polite"></ul>
@@ -139,8 +139,8 @@
     fill.classList.toggle("blocked", blocked);
     fill.style.width = (left / limit * 100) + "%";
     caption.textContent = blocked
-      ? `No tokens left on ${path}. The next one arrives in ${retry} seconds.`
-      : `${left} of ${limit} tokens left on ${path}`;
+      ? `No requests left on ${path}. Try again in ${retry} seconds.`
+      : `${left} of ${limit} requests left on ${path}`;
   }
 
   function addLog(path, text, blocked) {
@@ -171,6 +171,11 @@
     refresh();
   }
 
+  const ALGOS = {
+    token_bucket: "It uses a token bucket: every request spends a token, and tokens refill slowly. Spend them all and the API answers 429.",
+    sliding_window: "It uses a sliding window: you get a fixed number of requests in any rolling minute. Go over and the API answers 429.",
+  };
+
   function draw(d) {
     const n = d.allowed.length, W = 600, H = 140, bar = W / n;
     const max = Math.max(5, ...d.allowed.map((a, i) => a + d.blocked[i]));
@@ -195,7 +200,9 @@
     if (document.hidden) return;
     try {
       const res = await fetch("/stats", { cache: "no-store" });
-      draw(await res.json());
+      const d = await res.json();
+      draw(d);
+      if (ALGOS[d.algorithm]) document.getElementById("algo").textContent = ALGOS[d.algorithm];
     } catch {
       note.textContent = "Stats are unavailable right now.";
     }

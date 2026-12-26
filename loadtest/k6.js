@@ -1,6 +1,7 @@
-// Run from the repository root with k6 (https://k6.io).
+// Load test for the rate limiter. Run with k6 (https://k6.io).
 //   k6 run loadtest/k6.js
 //   k6 run -e BASE_URL=https://YOUR-APP.onrender.com -e VUS=20 -e SECONDS=30 loadtest/k6.js
+// Add -e ALGORITHM=sliding_window if the app runs with ALGORITHM=sliding_window.
 //
 // Every virtual user sends requests as fast as it can from ONE client IP, so
 // almost everything is blocked. That is the point: it measures how fast the
@@ -11,6 +12,7 @@ import { Counter } from "k6/metrics";
 const BASE = __ENV.BASE_URL || "http://127.0.0.1:8000";
 const VUS = Number(__ENV.VUS || 20);
 const SECONDS = Number(__ENV.SECONDS || 30);
+const ALGORITHM = __ENV.ALGORITHM || "token_bucket";
 
 // Must match the anonymous plan in app/config.py
 const CAPACITY = 5;
@@ -59,7 +61,11 @@ export function handleSummary(data) {
   const a = v("allowed_200", "count");
   const b = v("blocked_429", "count");
   const odd = v("unexpected_status", "count");
-  const bound = Math.ceil(CAPACITY + RATE * secs) + 1;
+  const windowSecs = CAPACITY / RATE;
+  const bound =
+    ALGORITHM === "sliding_window"
+      ? CAPACITY * (Math.floor(secs / windowSecs) + 1)
+      : Math.ceil(CAPACITY + RATE * secs) + 1;
 
   const lim = "http_req_duration{name:limited}";
   const hl = "http_req_duration{name:health}";
@@ -68,6 +74,7 @@ export function handleSummary(data) {
     "",
     "==== Rate limiter load test ====",
     `Target:            ${BASE}`,
+    `Algorithm:         ${ALGORITHM}`,
     `Virtual users:     ${VUS}, for ${secs.toFixed(0)} seconds`,
     "",
     `Limiter decisions: ${a + b} (${((a + b) / secs).toFixed(0)} per second)`,
@@ -82,7 +89,9 @@ export function handleSummary(data) {
     `Median difference vs /health: ${ms(v(lim, "med") - v(hl, "med"))} (small or negative values are noise)`,
     "",
     `Correctness: at most ${bound} requests may be allowed in ${secs.toFixed(0)}s ` +
-      `(${CAPACITY} burst + ${RATE.toFixed(3)}/s refill + 1). Allowed: ${a}.`,
+      (ALGORITHM === "sliding_window"
+        ? `(${CAPACITY} per rolling ${windowSecs}s). Allowed: ${a}.`
+        : `(${CAPACITY} burst + ${RATE.toFixed(3)}/s refill + 1). Allowed: ${a}.`),
     a <= bound ? "RESULT: PASS, the limit held under load." : "RESULT: FAIL, too many requests got through!",
     "",
   ];

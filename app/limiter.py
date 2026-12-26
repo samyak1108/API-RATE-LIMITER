@@ -1,8 +1,17 @@
-"""Token bucket: each request takes a token, tokens refill over time.
-Every decision is also counted: per second (for the chart) and per client
-per minute (for the admin summary and the AI analyst)."""
+"""The rate limiting algorithms.
+
+Both take the same plan numbers (capacity, rate):
+  token_bucket    a bucket holds `capacity` tokens and refills `rate` per second.
+  sliding_window  at most `capacity` requests in any rolling window of
+                  capacity / rate seconds (5 per 60 s for the anonymous plan).
+
+Every decision is also counted: per second (for the chart) and per client per
+minute (for the admin summary and the AI analyst)."""
 import hashlib
+import math
 import time
+import uuid
+from collections import deque
 
 import redis.asyncio as redis
 
@@ -13,14 +22,15 @@ CLIENT_MINUTES = 15      # how long per-client counts are kept
 MAX_CLIENT_FIELDS = 2000  # cap per minute, so a flood of fake clients can't fill Redis
 
 db = redis.from_url(config.REDIS_URL, socket_timeout=1) if config.REDIS_URL else None
-buckets = {}      # in-memory storage: key -> (tokens, last_time)
-counts = {}       # in-memory chart stats: second -> [allowed, blocked]
-clients_mem = {}  # in-memory client stats: minute -> {field: count}
+buckets = {}      # memory, token bucket: key -> (tokens, last_time)
+windows = {}      # memory, sliding window: key -> deque of request times
+counts = {}       # memory chart stats: second -> [allowed, blocked]
+clients_mem = {}  # memory client stats: minute -> {field: count}
 
-# Redis runs this as one step, so two requests can't take the same token.
-# KEYS[2]: one minute of per-second counters (a<second> / b<second>)
-# KEYS[3]: one minute of per-client counters (a|plan|client|route / b|...)
-LUA = """
+# Each script runs inside Redis as one step, so two requests can never both
+# take the last slot.  KEYS[1]: the client's state.  KEYS[2]: one minute of
+# per-second counters.  KEYS[3]: one minute of per-client counters.
+BUCKET_LUA = """
 local capacity, rate = tonumber(ARGV[1]), tonumber(ARGV[2])
 local t = redis.call('TIME')
 local now = t[1] + t[2] / 1000000
@@ -35,6 +45,29 @@ if tokens >= 1 then
 end
 redis.call('HSET', KEYS[1], 'tokens', tokens, 'last', now)
 redis.call('EXPIRE', KEYS[1], math.ceil(capacity / rate))
+"""
+
+# A sorted set holds one entry per recent request, scored by its time.
+WINDOW_LUA = """
+local limit, rate = tonumber(ARGV[1]), tonumber(ARGV[2])
+local window = limit / rate
+local t = redis.call('TIME')
+local now = t[1] + t[2] / 1000000
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now - window)
+local count = redis.call('ZCARD', KEYS[1])
+local allowed, retry = 0, 0
+if count < limit then
+  allowed = 1
+  count = count + 1
+  redis.call('ZADD', KEYS[1], now, ARGV[7])
+else
+  local oldest = redis.call('ZRANGE', KEYS[1], 0, 0, 'WITHSCORES')
+  retry = math.max(1, math.ceil(tonumber(oldest[2]) + window - now))
+end
+redis.call('EXPIRE', KEYS[1], math.ceil(window))
+"""
+
+RECORD_LUA = """
 redis.call('HINCRBY', KEYS[2], (allowed == 1 and 'a' or 'b') .. ARGV[3], 1)
 redis.call('EXPIRE', KEYS[2], 180)
 local field = (allowed == 1 and 'a|' or 'b|') .. ARGV[4]
@@ -42,8 +75,12 @@ if redis.call('HEXISTS', KEYS[3], field) == 1 or redis.call('HLEN', KEYS[3]) < t
   redis.call('HINCRBY', KEYS[3], field, 1)
   redis.call('EXPIRE', KEYS[3], ARGV[6])
 end
-return {allowed, tostring(tokens)}
 """
+
+SCRIPTS = {
+    "token_bucket": BUCKET_LUA + RECORD_LUA + "return {allowed, tostring(tokens)}",
+    "sliding_window": WINDOW_LUA + RECORD_LUA + "return {allowed, limit - count, retry}",
+}
 
 
 def client_label(key):
@@ -51,16 +88,7 @@ def client_label(key):
     return hashlib.sha256(key.encode()).hexdigest()[:8]
 
 
-async def take_token(key, capacity, rate, client="unknown", plan="anonymous", route="other"):
-    """Return (allowed, tokens_left)."""
-    suffix = f"{plan}|{client}|{route}"
-    if db:
-        now = int(time.time())
-        allowed, tokens = await db.eval(
-            LUA, 3, key, f"stats:{now // 60}", f"clients:{now // 60}",
-            capacity, rate, now % 60, suffix, MAX_CLIENT_FIELDS, CLIENT_MINUTES * 60)
-        return bool(allowed), float(tokens)
-
+def _bucket_memory(key, capacity, rate):
     now = time.monotonic()
     tokens, last = buckets.get(key, (capacity, now))
     tokens = min(capacity, tokens + (now - last) * rate)
@@ -72,7 +100,27 @@ async def take_token(key, capacity, rate, client="unknown", plan="anonymous", ro
         for k, (t, seen) in list(buckets.items()):
             if t + (now - seen) * rate >= capacity:
                 del buckets[k]
+    return allowed, tokens, 0 if allowed else math.ceil((1 - tokens) / rate)
 
+
+def _window_memory(key, capacity, rate):
+    now = time.monotonic()
+    window = capacity / rate
+    log = windows.setdefault(key, deque())
+    while log and log[0] <= now - window:
+        log.popleft()
+    if len(log) < capacity:
+        log.append(now)
+        allowed, retry = True, 0
+    else:
+        allowed, retry = False, max(1, math.ceil(log[0] + window - now))
+    if len(windows) > 10_000:  # forget clients with nothing recent
+        for k in [k for k, v in windows.items() if not v or v[-1] <= now - window]:
+            del windows[k]
+    return allowed, int(capacity) - len(log), retry
+
+
+def _record_memory(allowed, suffix):
     second = int(time.time())
     counts.setdefault(second, [0, 0])[0 if allowed else 1] += 1
     if len(counts) > 300:
@@ -86,7 +134,32 @@ async def take_token(key, capacity, rate, client="unknown", plan="anonymous", ro
         bucket[field] = bucket.get(field, 0) + 1
     for m in [m for m in clients_mem if m < minute - CLIENT_MINUTES]:
         del clients_mem[m]
-    return allowed, tokens
+
+
+async def take_token(key, capacity, rate, client="unknown", plan="anonymous", route="other"):
+    """Decide one request. Returns (allowed, remaining, retry_after_seconds)."""
+    suffix = f"{plan}|{client}|{route}"
+    algo = config.ALGORITHM
+    if algo == "sliding_window":
+        key = "sw:" + key  # a different Redis type, so the two never clash
+
+    if db:
+        now = int(time.time())
+        reply = await db.eval(
+            SCRIPTS[algo], 3, key, f"stats:{now // 60}", f"clients:{now // 60}",
+            capacity, rate, now % 60, suffix, MAX_CLIENT_FIELDS, CLIENT_MINUTES * 60,
+            uuid.uuid4().hex)
+        if algo == "sliding_window":
+            allowed, left, retry = reply
+            return bool(allowed), int(left), int(retry)
+        allowed, tokens = reply
+        tokens = float(tokens)
+        return bool(allowed), tokens, 0 if allowed else math.ceil((1 - tokens) / rate)
+
+    decide = _window_memory if algo == "sliding_window" else _bucket_memory
+    allowed, remaining, retry = decide(key, capacity, rate)
+    _record_memory(allowed, suffix)
+    return allowed, remaining, retry
 
 
 async def series():

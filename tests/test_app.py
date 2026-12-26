@@ -1,3 +1,6 @@
+import asyncio
+import time
+
 from fastapi.testclient import TestClient
 from redis.exceptions import ConnectionError as RedisConnectionError
 
@@ -14,6 +17,7 @@ client = TestClient(app)
 def setup_function():
     limiter.db = None
     limiter.buckets.clear()
+    limiter.windows.clear()
     limiter.counts.clear()
     limiter.clients_mem.clear()
     config.ADMIN_TOKEN = None
@@ -24,6 +28,7 @@ def setup_function():
     config.INSIGHTS_DAILY_CAP = 30
     config.INSIGHTS_MIN_REQUESTS = 10
     config.TRUSTED_PROXIES = 0
+    config.ALGORITHM = "token_bucket"
     config.FAIL_MODE = "open"
 
 
@@ -323,3 +328,49 @@ def test_only_one_report_is_written_at_a_time(monkeypatch):
     data = client.get("/insights").json()
     assert "being written" in data["note"]
     assert fake.calls == []
+
+
+# ---- sliding window ----
+
+def hit(key, capacity=4, rate=4):
+    """One decision against a window of capacity/rate = 1 second."""
+    return asyncio.run(limiter.take_token(key, capacity, rate))[0]
+
+
+def test_sliding_window_blocks_after_limit_with_countdown_headers():
+    config.ALGORITHM = "sliding_window"
+    ok = [client.get("/") for _ in range(5)]
+    assert [r.status_code for r in ok] == [200] * 5
+    assert [r.headers["X-RateLimit-Remaining"] for r in ok] == ["4", "3", "2", "1", "0"]
+    blocked = client.get("/")
+    assert blocked.status_code == 429
+    assert 1 <= int(blocked.headers["Retry-After"]) <= 60
+    assert blocked.headers["X-RateLimit-Remaining"] == "0"
+
+
+def test_sliding_window_keeps_routes_separate():
+    config.ALGORITHM = "sliding_window"
+    assert [client.get("/search").status_code for _ in range(3)] == [200, 200, 429]
+    home = client.get("/")
+    assert home.status_code == 200 and home.headers["X-RateLimit-Remaining"] == "4"
+
+
+def test_sliding_window_rolls_instead_of_resetting():
+    config.ALGORITHM = "sliding_window"
+    assert [hit("roll"), hit("roll")] == [True, True]
+    time.sleep(0.5)
+    assert [hit("roll"), hit("roll")] == [True, True]
+    assert hit("roll") is False        # 4 requests already inside the last second
+    time.sleep(0.6)                    # the first two are now older than a second
+    assert [hit("roll"), hit("roll"), hit("roll")] == [True, True, False]
+
+
+def test_token_bucket_is_more_generous_with_the_same_numbers():
+    assert [hit("bucket"), hit("bucket")] == [True, True]
+    time.sleep(0.5)                    # refills 2 tokens
+    assert [hit("bucket"), hit("bucket"), hit("bucket")] == [True, True, True]
+
+
+def test_stats_reports_the_algorithm():
+    config.ALGORITHM = "sliding_window"
+    assert client.get("/stats").json()["algorithm"] == "sliding_window"

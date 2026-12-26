@@ -6,7 +6,7 @@ import uuid
 import pytest
 import redis.asyncio as redis
 
-from app import limiter
+from app import config, limiter
 
 URL = os.getenv("REDIS_TEST_URL")
 pytestmark = pytest.mark.skipif(not URL, reason="REDIS_TEST_URL not set")
@@ -38,7 +38,7 @@ def test_concurrent_requests_never_exceed_capacity():
         key = f"test:{uuid.uuid4()}"
         results = await asyncio.gather(
             *[limiter.take_token(key, 5, 0.0001) for _ in range(100)])
-        assert sum(allowed for allowed, _ in results) == 5
+        assert sum(r[0] for r in results) == 5
         await limiter.db.delete(key)
     run_with_redis(test)
 
@@ -85,3 +85,43 @@ def test_insights_store_helpers_work_on_redis():
         assert await insights.kv_incr(n, 30) == 2
         await limiter.db.delete(key, n)
     run_with_redis(test)
+
+
+def with_algorithm(name, test):
+    async def wrapped():
+        config.ALGORITHM = name
+        try:
+            await test()
+        finally:
+            config.ALGORITHM = "token_bucket"
+    return wrapped
+
+
+def test_sliding_window_blocks_after_limit_on_redis():
+    async def test():
+        key = f"test:{uuid.uuid4()}"
+        results = [await limiter.take_token(key, 5, 0.0001) for _ in range(7)]
+        assert [r[0] for r in results] == [True] * 5 + [False] * 2
+        assert [r[1] for r in results[:5]] == [4, 3, 2, 1, 0]
+        assert results[5][2] >= 1
+        await limiter.db.delete("sw:" + key)
+    run_with_redis(with_algorithm("sliding_window", test))
+
+
+def test_sliding_window_concurrent_requests_never_exceed_the_limit():
+    async def test():
+        key = f"test:{uuid.uuid4()}"
+        results = await asyncio.gather(*[limiter.take_token(key, 5, 0.0001) for _ in range(100)])
+        assert sum(r[0] for r in results) == 5
+        await limiter.db.delete("sw:" + key)
+    run_with_redis(with_algorithm("sliding_window", test))
+
+
+def test_sliding_window_frees_slots_as_old_requests_age_out():
+    async def test():
+        key = f"test:{uuid.uuid4()}"
+        assert [(await limiter.take_token(key, 2, 2))[0] for _ in range(3)] == [True, True, False]
+        await asyncio.sleep(1.2)  # the window is 1 second
+        assert (await limiter.take_token(key, 2, 2))[0] is True
+        await limiter.db.delete("sw:" + key)
+    run_with_redis(with_algorithm("sliding_window", test))

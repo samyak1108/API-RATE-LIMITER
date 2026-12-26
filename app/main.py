@@ -1,6 +1,5 @@
 """The web app: checks the limit before every request."""
 import logging
-import math
 from pathlib import Path
 
 from fastapi import FastAPI, Request
@@ -48,7 +47,7 @@ async def rate_limit(request: Request, call_next):
 
     # 2. Do they have a token left?
     try:
-        allowed, tokens = await limiter.take_token(
+        allowed, remaining, retry = await limiter.take_token(
             key, capacity, rate, client=client, plan=plan, route=route)
     except RedisError:
         log.exception("Redis unavailable (FAIL_MODE=%s)", config.FAIL_MODE)
@@ -58,11 +57,11 @@ async def rate_limit(request: Request, call_next):
         return await call_next(request)
 
     headers = {"X-RateLimit-Limit": str(capacity),
-               "X-RateLimit-Remaining": str(int(tokens))}
+               "X-RateLimit-Remaining": str(max(0, int(remaining)))}
 
     # 3. Block or allow
     if not allowed:
-        headers["Retry-After"] = str(math.ceil((1 - tokens) / rate))
+        headers["Retry-After"] = str(retry)
         return JSONResponse({"error": "Too many requests"}, 429, headers)
 
     response = await call_next(request)
@@ -98,7 +97,8 @@ async def stats():
         allowed = blocked = [0] * limiter.WINDOW
         available = False
     return {"window": limiter.WINDOW, "allowed": allowed,
-            "blocked": blocked, "available": available}
+            "blocked": blocked, "available": available,
+            "algorithm": config.ALGORITHM}
 
 
 @app.get("/insights")
